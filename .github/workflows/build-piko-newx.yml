@@ -1,4 +1,4 @@
-name: Build latest X with Piko NewX
+name: Build latest X with Piko
 
 on:
   schedule:
@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "X version supported by latest stable Piko NewX (blank = newest supported version)"
+        description: "X version supported by latest stable Piko (blank = newest supported version)"
         required: false
         type: string
       force:
@@ -45,18 +45,18 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Resolve latest Piko NewX and Morphe CLI
+      - name: Resolve latest Piko and Morphe CLI
         id: upstream
         shell: bash
         run: |
           set -euo pipefail
 
-          PIKO_JSON="$(gh api repos/crimera/piko-newx/releases/latest)"
+          PIKO_JSON="$(gh api repos/crimera/piko/releases/latest)"
           PIKO_TAG="$(jq -r '.tag_name' <<<"$PIKO_JSON")"
           PIKO_URL="$(jq -r '.assets[] | select(.name | endswith(".mpp")) | .browser_download_url' <<<"$PIKO_JSON" | head -n1)"
 
           if [[ -z "$PIKO_URL" || "$PIKO_URL" == "null" ]]; then
-            echo "::error::Could not resolve Piko NewX .mpp asset"
+            echo "::error::Could not resolve Piko .mpp asset"
             exit 1
           fi
 
@@ -78,7 +78,7 @@ jobs:
             echo "piko_tag=$PIKO_TAG"
             echo "morphe_tag=$MORPHE_TAG"
           } >> "$GITHUB_OUTPUT"
-          echo "Piko NewX ${PIKO_TAG}; Morphe ${MORPHE_TAG}"
+          echo "Piko ${PIKO_TAG}; Morphe ${MORPHE_TAG}"
 
       - name: Resolve supported X version
         id: target
@@ -95,13 +95,13 @@ jobs:
           )
 
           if (( ${#TARGETS[@]} == 0 )); then
-            echo "::error::Piko NewX ${{ steps.upstream.outputs.piko_tag }} exposes no stable X target"
+            echo "::error::Piko ${{ steps.upstream.outputs.piko_tag }} exposes no stable X target"
             exit 1
           fi
 
           if [[ -n "$REQUESTED_VERSION" ]]; then
             if ! printf '%s\n' "${TARGETS[@]}" | grep -Fxq "$REQUESTED_VERSION"; then
-              echo "::error::X ${REQUESTED_VERSION} is not supported by Piko NewX ${{ steps.upstream.outputs.piko_tag }}"
+              echo "::error::X ${REQUESTED_VERSION} is not supported by Piko ${{ steps.upstream.outputs.piko_tag }}"
               echo "Supported: ${TARGETS[*]}"
               exit 1
             fi
@@ -111,7 +111,7 @@ jobs:
           fi
 
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "Piko NewX ${{ steps.upstream.outputs.piko_tag }} -> X $VERSION"
+          echo "Piko ${{ steps.upstream.outputs.piko_tag }} -> X $VERSION"
 
       - name: Check whether release already exists
         id: existing
@@ -149,9 +149,9 @@ jobs:
           BUILD: ${{ steps.existing.outputs.build }}
         run: |
           {
-            echo "### Piko NewX build"
+            echo "### Piko build"
             echo ""
-            echo "- Piko NewX: \`${PIKO_TAG:-unknown}\`"
+            echo "- Piko: \`${PIKO_TAG:-unknown}\`"
             echo "- Morphe: \`${MORPHE_TAG:-unknown}\`"
             echo "- X: \`${VERSION:-unknown}\`"
             if [[ "$BUILD" == "true" ]]; then
@@ -373,10 +373,10 @@ jobs:
         run: |
           set -euo pipefail
           cat > release-notes.md <<EOF
-          Automated X/Twitter build patched with the Piko NewX bundle and signed with the repository owner's Android signing key.
+          Automated X/Twitter build patched with the Piko bundle and signed with the repository owner's Android signing key.
 
           - X: \`${VERSION}\`
-          - Piko NewX: \`${PIKO_TAG}\`
+          - Piko: \`${PIKO_TAG}\`
           - Morphe: \`${MORPHE_TAG}\`
           - Source APKM: APKMirror ARM bundle (arm64-v8a + armeabi-v7a)
 

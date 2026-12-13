@@ -1,8 +1,8 @@
-# X / Twitter + Piko NewX automated builds
+# X / Twitter + Piko automated builds
 
-Automatically watches the latest stable [Piko NewX](https://github.com/crimera/piko-newx) release, asks Morphe which X/Twitter version its patch bundle supports, downloads the matching APKM from APKMirror, patches it with [Morphe](https://github.com/MorpheApp/morphe-desktop), signs it with a custom Android signing key, and publishes architecture-specific APKs plus universal APKs.
+Automatically watches the latest stable [Piko](https://github.com/crimera/piko) release, asks Morphe which X/Twitter version its patch bundle supports, downloads the matching APKM from APKMirror, patches it with [Morphe](https://github.com/MorpheApp/morphe-desktop), signs it with a custom Android signing key, and publishes architecture-specific APKs plus universal APKs.
 
-> Unofficial build automation. X/Twitter, Piko NewX and Morphe are separate upstream projects.
+> Unofficial build automation. X/Twitter, Piko and Morphe are separate upstream projects.
 
 ## Build variants
 
@@ -48,7 +48,7 @@ The workflow intentionally fails if any signing secret is missing so it never si
 
 ## Automation
 
-The workflow checks the latest stable Piko NewX release every six hours. It downloads that release's `.mpp` bundle and asks Morphe (`list-versions`) which X version the bundle actually supports, then requests that exact APKM from APKMirror.
+The workflow checks the latest stable Piko release every six hours. It downloads that release's `.mpp` bundle and asks Morphe (`list-versions`) which X version the bundle actually supports, then requests that exact APKM from APKMirror.
 
 If that X version has already been published in this repository, the workflow exits before installing the Python and Android build environments.
 
@@ -56,5 +56,5 @@ The source APKM is downloaded once, then all six APKs are built in parallel as a
 
 The workflow can also be triggered manually:
 
-- `version` — build a specific X version supported by the latest stable Piko NewX release
-- `force` — rebuild and replace an existing release, for example to pick up newer Piko NewX patches for the same X version
+- `version` — build a specific X version supported by the latest stable Piko release
+- `force` — rebuild and replace an existing release, for example to pick up newer Piko patches for the same X version
