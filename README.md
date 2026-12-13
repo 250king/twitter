@@ -46,6 +46,12 @@ Then open the repository's **Settings → Secrets and variables → Actions → 
 
 The workflow intentionally fails if any signing secret is missing so it never silently publishes APKs signed with a different key.
 
+## APKMirror access
+
+APKMirror is behind Cloudflare, which now challenges GitHub Actions' datacenter IPs. The downloader first uses `curl_cffi` with a Chrome TLS fingerprint; if Cloudflare answers with a challenge, it opens the page in a real headless Chrome (Playwright), keeps the resulting `cf_clearance` cookies, and retries the download with them.
+
+If the runner's IP is blocked outright (no challenge to solve), add an optional repository secret `APKMIRROR_PROXY` with an `http://` or `socks5://` proxy URL. It is used for both the browser and the HTTP requests; a residential proxy is the reliable option.
+
 ## Automation
 
 The workflow checks the latest stable Piko release every six hours. It downloads that release's `.mpp` bundle and asks Morphe (`list-versions`) which X version the bundle actually supports, then requests that exact APKM from APKMirror.

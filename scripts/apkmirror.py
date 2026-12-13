@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup, Tag
@@ -19,6 +21,17 @@ ARCHITECTURE_PATTERN = re.compile(
     re.IGNORECASE,
 )
 DPI_PATTERN = re.compile(r"\b(?:\d+-\d+dpi|nodpi)\b", re.IGNORECASE)
+
+# Optional escape hatch: route every request through a proxy, e.g. a residential
+# proxy, when Cloudflare refuses the CI runner's datacenter IP.
+PROXY = os.environ.get("APKMIRROR_PROXY") or None
+ALWAYS_USE_BROWSER = os.environ.get("APKMIRROR_BROWSER", "").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "always",
+}
+RETRY_STATUS = {403, 429, 500, 502, 503, 520, 521, 522, 524}
 
 
 @dataclass
@@ -35,27 +48,166 @@ class Variant:
     link: str
 
 
-_scraper = None
+_state: dict[str, Any] = {"session": None, "cleared": False}
 
 
-def scraper():
-    global _scraper
-    if _scraper is None:
+def session() -> curl_requests.Session:
+    if _state["session"] is None:
         # APKMirror sits behind Cloudflare, which rejects the TLS fingerprint of
         # plain requests/cloudscraper. curl_cffi impersonates a real Chrome.
-        _scraper = curl_requests.Session(impersonate="chrome")
-        _scraper.headers.update(
+        sess = curl_requests.Session(impersonate="chrome")
+        sess.headers.update(
             {
                 "Accept-Language": "en-US,en;q=0.9",
             }
         )
-    return _scraper
+        if PROXY:
+            sess.proxies = {"http": PROXY, "https": PROXY}
+        _state["session"] = sess
+    return cast(curl_requests.Session, _state["session"])
 
 
-def get(url: str):
-    response = scraper().get(url, timeout=60)
-    response.raise_for_status()
-    return response
+def _is_challenge(title: str) -> bool:
+    return "just a moment" in title.lower()
+
+
+def _desktop_user_agent(version: str) -> str:
+    if sys.platform.startswith("win"):
+        platform = "Windows NT 10.0; Win64; x64"
+    elif sys.platform == "darwin":
+        platform = "Macintosh; Intel Mac OS X 10_15_7"
+    else:
+        platform = "X11; Linux x86_64"
+    return (
+        f"Mozilla/5.0 ({platform}) AppleWebKit/537.36 "
+        f"(KHTML, like Gecko) Chrome/{version} Safari/537.36"
+    )
+
+
+def _browser_clearance(url: str) -> None:
+    """Solve the Cloudflare challenge in a real browser and reuse its cookies.
+
+    curl_cffi can copy a browser's TLS/HTTP2 fingerprint, but it cannot run the
+    JavaScript challenge Cloudflare serves to datacenter IPs (GitHub Actions
+    runners). A headless browser can, and the resulting cf_clearance cookie is
+    valid for this runner's IP and user agent.
+    """
+    print(
+        f"Cloudflare challenge detected for {url}; opening it in a real browser...",
+        file=sys.stderr,
+    )
+    from playwright.sync_api import sync_playwright
+
+    launch: dict[str, Any] = {
+        "headless": True,
+        "args": ["--disable-blink-features=AutomationControlled"],
+    }
+    if PROXY:
+        launch["proxy"] = {"server": PROXY}
+
+    with sync_playwright() as playwright:
+        try:
+            browser = playwright.chromium.launch(channel="chrome", **launch)
+        except Exception:
+            browser = playwright.chromium.launch(**launch)
+        # Headless Chrome advertises "HeadlessChrome" in its user agent, which
+        # Cloudflare blocks outright. Use a normal desktop UA for both the
+        # browser and the follow-up curl_cffi requests so cf_clearance stays valid.
+        user_agent = _desktop_user_agent(browser.version)
+        try:
+            context = browser.new_context(
+                user_agent=user_agent,
+                locale="en-US",
+                viewport={"width": 1366, "height": 900},
+            )
+            page = context.new_page()
+            page.goto(url, wait_until="domcontentloaded", timeout=90_000)
+
+            deadline = time.time() + 60
+            while time.time() < deadline:
+                cookie_names = {cookie["name"] for cookie in context.cookies()}
+                if "cf_clearance" in cookie_names or not _is_challenge(page.title()):
+                    break
+                page.wait_for_timeout(1000)
+
+            page.wait_for_timeout(1500)
+            title = page.title()
+            cookies = context.cookies()
+        finally:
+            browser.close()
+
+    if _is_challenge(title):
+        raise RuntimeError(
+            f"Cloudflare challenge could not be solved for {url} (title={title!r})"
+        )
+
+    sess = session()
+    sess.headers["User-Agent"] = user_agent
+    for cookie in cookies:
+        domain = cookie.get("domain", "")
+        if "apkmirror.com" not in domain:
+            continue
+        sess.cookies.set(
+            cookie["name"],
+            cookie["value"],
+            domain=domain,
+            path=cookie.get("path", "/"),
+        )
+
+    print(
+        f"Cloudflare clearance obtained (cookies={len(cookies)}, browser={user_agent})",
+        file=sys.stderr,
+    )
+
+
+def get(
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    stream: bool = False,
+    timeout: int = 60,
+    tries: int = 3,
+):
+    last_error: Exception | None = None
+    for attempt in range(1, tries + 1):
+        if ALWAYS_USE_BROWSER and not _state["cleared"] and not stream:
+            _browser_clearance(url)
+            _state["cleared"] = True
+
+        try:
+            response = session().get(
+                url,
+                headers=headers,
+                timeout=timeout,
+                stream=stream,
+            )
+        except Exception as error:  # noqa: BLE001 - network errors are retried
+            last_error = error
+        else:
+            if response.status_code not in RETRY_STATUS:
+                response.raise_for_status()
+                return response
+
+            if not _state["cleared"] and not stream:
+                response.close()
+                _browser_clearance(url)
+                _state["cleared"] = True
+                continue
+
+            details = ""
+            if not stream:
+                details = response.text[:300]
+            last_error = RuntimeError(
+                f"HTTP {response.status_code} for {url} "
+                f"(cf-mitigated={response.headers.get('cf-mitigated')}, "
+                f"cf-ray={response.headers.get('cf-ray')}): {details}"
+            )
+            response.close()
+
+        if attempt < tries:
+            time.sleep(min(30, 2**attempt))
+
+    raise RuntimeError(f"Could not fetch {url}") from last_error
 
 
 def version_from_string(version: str) -> Version:
@@ -144,14 +296,14 @@ def download_bundle(version: Version, output: Path) -> None:
 
     direct_url = urljoin(BASE, cast(Tag, direct)["href"])
     print(f"Downloading {version.version} from {direct_url}", file=sys.stderr)
-    response = scraper().get(
+    response = get(
         direct_url,
         headers={"Referer": download_page_url},
-        timeout=120,
+        timeout=180,
         stream=True,
+        tries=2,
     )
     try:
-        response.raise_for_status()
         output.parent.mkdir(parents=True, exist_ok=True)
         with output.open("wb") as fh:
             for chunk in response.iter_content(chunk_size=1024 * 1024):

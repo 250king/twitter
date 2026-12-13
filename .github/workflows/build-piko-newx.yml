@@ -174,9 +174,16 @@ jobs:
         if: steps.existing.outputs.build == 'true'
         run: pip install -r requirements.txt
 
+      - name: Install Playwright Chromium (Cloudflare fallback)
+        if: steps.existing.outputs.build == 'true'
+        shell: bash
+        run: python -m playwright install --with-deps chromium
+
       - name: Download original APKM from APKMirror
         if: steps.existing.outputs.build == 'true'
         shell: bash
+        env:
+          APKMIRROR_PROXY: ${{ secrets.APKMIRROR_PROXY }}
         run: |
           set -euo pipefail
           mkdir -p work
